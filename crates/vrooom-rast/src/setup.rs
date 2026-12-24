@@ -19,7 +19,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use fearless_simd::{Select, Simd, SimdBase, SimdCvtTruncate, SimdFloat, SimdMask};
-use vrooom_sched::MagazineIndexPool;
+use vrooom_sched::{LazyArray, MagazineIndexPool};
 
 use crate::{
     CullMode, EdgeEquation, Fixed24_8, Fixed28_4, FrontFace, PixelRect, Viewport,
@@ -1414,7 +1414,7 @@ impl TriangleSetup {
 /// Zero-allocation Sutherland–Hodgman clip-space triangle clipper against the
 
 pub struct TriangleSetupPool<const CAP: usize> {
-    slots: Box<[UnsafeCell<TriangleSetup>; CAP]>,
+    slots: LazyArray<UnsafeCell<TriangleSetup>, CAP>,
     free: MagazineIndexPool<CAP>,
 }
 
@@ -1423,13 +1423,8 @@ unsafe impl<const CAP: usize> Sync for TriangleSetupPool<CAP> {}
 
 impl<const CAP: usize> TriangleSetupPool<CAP> {
     pub fn new_boxed() -> Self {
-        let mut v: Vec<UnsafeCell<TriangleSetup>> = Vec::with_capacity(CAP);
-        for _ in 0..CAP {
-            v.push(UnsafeCell::new(TriangleSetup::default()));
-        }
-        let raw = Box::into_raw(v.into_boxed_slice()) as *mut [UnsafeCell<TriangleSetup>; CAP];
         Self {
-            slots: unsafe { Box::from_raw(raw) },
+            slots: LazyArray::new(),
             free: MagazineIndexPool::new_boxed(),
         }
     }

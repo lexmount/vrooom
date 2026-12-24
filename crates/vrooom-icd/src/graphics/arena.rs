@@ -16,6 +16,7 @@
 //! super-tile rasterization/clear execution.
 
 use super::*;
+use vrooom_sched::LazyArray;
 
 // ============================================================================
 // GraphicsArena: Lock-Free 64×64 Super-Tile Scheduler + Separate TriangleSetupPool
@@ -117,7 +118,7 @@ pub struct GraphicsArena {
     pub screen_cache: ScreenTileCacheManager,
     pub geom_batch: ParallelGeomBatch,
     pub transfer_batch: ParallelTransferBatch,
-    pub(super) states: Box<[UnsafeCell<GraphicsDrawState>; GRAPHICS_STATE_RING_CAP]>,
+    pub(super) states: LazyArray<UnsafeCell<GraphicsDrawState>, GRAPHICS_STATE_RING_CAP>,
     pub(super) in_flight_tile_waves: CachePadded<AtomicU64>,
     pub(super) tile_drain_waiters: CachePadded<AtomicUsize>,
     pub(super) spin_iters: u32,
@@ -135,13 +136,6 @@ impl GraphicsArena {
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(32768);
-        let mut states_v: Vec<UnsafeCell<GraphicsDrawState>> =
-            Vec::with_capacity(GRAPHICS_STATE_RING_CAP);
-        for _ in 0..GRAPHICS_STATE_RING_CAP {
-            states_v.push(UnsafeCell::new(GraphicsDrawState::default()));
-        }
-        let states_raw = Box::into_raw(states_v.into_boxed_slice())
-            as *mut [UnsafeCell<GraphicsDrawState>; GRAPHICS_STATE_RING_CAP];
 
         Arc::new(Self {
             st_size,
@@ -158,7 +152,7 @@ impl GraphicsArena {
             screen_cache: ScreenTileCacheManager::from_env_with_size(st_size),
             geom_batch: ParallelGeomBatch::new(),
             transfer_batch: ParallelTransferBatch::new(),
-            states: unsafe { Box::from_raw(states_raw) },
+            states: LazyArray::new(),
             in_flight_tile_waves: CachePadded(AtomicU64::new(0)),
             tile_drain_waiters: CachePadded(AtomicUsize::new(0)),
             spin_iters,
