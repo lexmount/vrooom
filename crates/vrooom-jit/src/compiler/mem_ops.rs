@@ -1651,10 +1651,8 @@ impl<'a> WaveLowerer<'a> {
         } else {
             self.fb.ins().iadd_imm_u(base_ptr, base_off as i64)
         };
-        let zero_page_ptr = self
-            .fb
-            .ins()
-            .iconst(self.ptr_ty, ZERO_UBO_PAGE.0.as_ptr() as usize as i64);
+        // Resolve the fallback page at link time. Its address changes across processes.
+        let zero_page_ptr = self.fb.ins().symbol_value(self.ptr_ty, self.math.zero_ubo_page);
         let safe_ptr = self.fb.ins().select(ok, elem_base, zero_page_ptr);
 
         let mut out = Vec::new();
