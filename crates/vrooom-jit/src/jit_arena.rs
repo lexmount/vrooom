@@ -450,6 +450,19 @@ fn clear_icache(_ptr: *const u8, _len: usize) {
     aarch64_clear_icache(_ptr, _len);
 }
 
+/// Synchronize the executing core after acquiring a batch of published JIT
+/// code. The writer has already completed the data/instruction cache maintenance
+/// and switched the mapping to RX. An ISB on the writer alone is not broadcast.
+#[inline]
+pub fn sync_before_execution() {
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    // SAFETY: ISB is unprivileged. Keep the compiler memory barrier so that the
+    // acquire of the work item precedes the context synchronization event.
+    unsafe {
+        core::arch::asm!("isb", options(nostack, preserves_flags));
+    }
+}
+
 #[inline]
 fn pipeline_flush_mt() {
     #[cfg(all(
@@ -842,6 +855,7 @@ impl Drop for JitCodeLease {
 
 /// Shared per-device multi-buffered Cranelift JIT memory arena + SHA-256 shader cache.
 pub struct JitArenaPool {
+    sync_on_execution: bool,
     kinds: [Mutex<KindArenaState>; 3],
     compute_cache: Mutex<StageShaderCache<CompiledComputeShader>>,
     vertex_cache: Mutex<StageShaderCache<CompiledVertexShader>>,
@@ -861,10 +875,30 @@ impl JitArenaPool {
     }
 
     pub fn with_slab_sizes(exec_slab_bytes: usize, data_slab_bytes: usize) -> Arc<Self> {
+        Self::build(exec_slab_bytes, data_slab_bytes, false)
+    }
+
+    /// Use local instruction synchronization on Linux AArch64 instead of
+    /// registering a process-wide sync-core barrier during the first compile.
+    ///
+    /// # Safety
+    /// Every executor must call [`sync_before_execution`] after acquiring the
+    /// published shaders and sampler helpers and before entering their code.
+    /// One call covers all invocations in the acquired batch.
+    pub unsafe fn with_executor_sync() -> Arc<Self> {
+        Self::build(
+            DEFAULT_EXEC_SLAB_BYTES,
+            DEFAULT_DATA_SLAB_BYTES,
+            cfg!(all(target_arch = "aarch64", target_os = "linux")),
+        )
+    }
+
+    fn build(exec_slab_bytes: usize, data_slab_bytes: usize, sync_on_execution: bool) -> Arc<Self> {
         let ps = host_page_size();
         let exec_sz = align_up(exec_slab_bytes.max(ps), ps).unwrap_or(DEFAULT_EXEC_SLAB_BYTES);
         let data_sz = align_up(data_slab_bytes.max(ps), ps).unwrap_or(DEFAULT_DATA_SLAB_BYTES);
         Arc::new(Self {
+            sync_on_execution,
             kinds: [
                 Mutex::new(KindArenaState::new(exec_sz)),
                 Mutex::new(KindArenaState::new(data_sz)),
@@ -1204,7 +1238,7 @@ impl JITMemoryProvider for JitArenaProvider {
             }
         }
 
-        if any_exec {
+        if any_exec && !self.pool.sync_on_execution {
             pipeline_flush_mt();
         }
 

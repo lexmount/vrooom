@@ -362,6 +362,7 @@ impl GraphicsArena {
             .active_helpers
             .fetch_add(1, Ordering::SeqCst);
         if self.geom_batch.active_gen.load(Ordering::SeqCst) != 0 {
+            vrooom_jit::jit_arena::sync_before_execution();
             self.run_geom_shards_inner(worker_id);
         }
         self.geom_batch
