@@ -292,7 +292,10 @@ impl VrooomDevice {
             Some(tile_hooks),
         );
 
-        let jit_arena = JitArenaPool::new();
+        // SAFETY: the CP synchronizes after resolving draw descriptors. Workers
+        // synchronize on acquisition of each geometry, tile or compute batch,
+        // including when the CP steals work. This also covers indirect samplers.
+        let jit_arena = unsafe { JitArenaPool::with_executor_sync() };
         let cp_shared = Arc::new(CpShared {
             submit_ring: BoundedRing::new_boxed(),
             shutdown: AtomicBool::new(false),

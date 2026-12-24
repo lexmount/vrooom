@@ -865,6 +865,8 @@ impl CpTokenSink<'_> {
                 (state_slot, dp)
             };
 
+        // Cover both direct VS/GS invocation and the sampler sites resolved above.
+        vrooom_jit::jit_arena::sync_before_execution();
         let kill = crate::stats::kill_stage();
         if kill == crate::stats::KillStage::AfterDraw {
             return;

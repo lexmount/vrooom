@@ -180,6 +180,7 @@ impl ComputeArena {
     /// Dispatch a `BackendShader` job payload (either CU workgroup-pull or Tier 0 wave slot).
     #[inline]
     pub fn execute_backend_job(&self, cu_id: usize, payload_index: u32) {
+        vrooom_jit::jit_arena::sync_before_execution();
         if (payload_index & CU_WORKGROUP_JOB_TAG) != 0 {
             let state_slot = (payload_index & !CU_WORKGROUP_JOB_TAG) as usize;
             self.execute_cu_workgroups(cu_id, state_slot);
@@ -191,7 +192,7 @@ impl ComputeArena {
     /// Execute workgroups on `cu_id` by atomically pulling `next_wg` until `total_wgs`.
     /// Runs an entire workgroup on one CU so 64 KiB LDS stays hot in L1/L2 cache with zero
     /// cross-core coherence traffic and full cooperative `OpControlBarrier` phase-stepping.
-    pub fn execute_cu_workgroups(&self, cu_id: usize, state_slot: usize) {
+    fn execute_cu_workgroups(&self, cu_id: usize, state_slot: usize) {
         let cu = unsafe { &mut *self.cus[cu_id.min(self.cus.len() - 1)].get() };
         let state = unsafe { &*self.states[state_slot].get() };
         let Some(ref shader) = state.shader else {
@@ -370,7 +371,7 @@ impl ComputeArena {
     }
 
     /// Execute a single Tier 0 `ComputeWaveJob` stored at `slot` and immediately recycle `slot`.
-    pub fn execute_wave_slot(&self, cu_id: usize, slot: u32) {
+    fn execute_wave_slot(&self, cu_id: usize, slot: u32) {
         let job = unsafe { *self.waves[slot as usize].get() };
         // Recycle the wave slot immediately before running the shader!
         let _ = self.free_wave_slots.try_push(slot);

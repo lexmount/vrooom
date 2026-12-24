@@ -73,7 +73,17 @@ use super::*;
             "#,
         );
 
-        let compiled = compile_compute_shader(&spv, "main").expect("JIT compile failed");
+        // Publish from another thread, as the driver does for compute workers.
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let compiler = std::thread::spawn(move || {
+            // SAFETY: the only executor synchronizes after acquiring the shader.
+            let arena = unsafe { JitArenaPool::with_executor_sync() };
+            let shader = compile_compute_shader_in_arena(&arena, &spv, "main", &HashMap::new(), &[])
+                .expect("JIT compile failed");
+            tx.send(shader).unwrap();
+        });
+        let compiled = rx.recv().unwrap();
+        crate::jit_arena::sync_before_execution();
         assert_eq!(compiled.local_size, [64, 1, 1]);
 
         let count: usize = 53;
@@ -151,6 +161,7 @@ use super::*;
                 }
             }
         }
+        compiler.join().unwrap();
     }
 
     #[test]

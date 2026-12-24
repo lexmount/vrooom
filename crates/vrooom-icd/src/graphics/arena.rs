@@ -595,6 +595,9 @@ impl GraphicsArena {
                 let Some(blk_idx) = self.st_sched.pop_block(st_idx) else {
                     break;
                 };
+                // The next block may reference shaders published after this
+                // worker acquired the super-tile. Synchronize once per block.
+                vrooom_jit::jit_arena::sync_before_execution();
                 let entries = unsafe {
                     let blk = self.st_sched.blocks.get(blk_idx);
                     let len = (blk.len as usize).min(blk.entries.len());
