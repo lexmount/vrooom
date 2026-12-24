@@ -16,7 +16,7 @@
 //! super-tile rasterization/clear execution.
 
 use super::*;
-use vrooom_sched::LazyArray;
+use crate::state_ring::StateRing;
 
 // ============================================================================
 // GraphicsArena: Lock-Free 64×64 Super-Tile Scheduler + Separate TriangleSetupPool
@@ -118,7 +118,7 @@ pub struct GraphicsArena {
     pub screen_cache: ScreenTileCacheManager,
     pub geom_batch: ParallelGeomBatch,
     pub transfer_batch: ParallelTransferBatch,
-    pub(super) states: LazyArray<UnsafeCell<GraphicsDrawState>, GRAPHICS_STATE_RING_CAP>,
+    states: StateRing<GraphicsDrawState, GRAPHICS_STATE_RING_CAP>,
     pub(super) in_flight_tile_waves: CachePadded<AtomicU64>,
     pub(super) tile_drain_waiters: CachePadded<AtomicUsize>,
     pub(super) spin_iters: u32,
@@ -152,7 +152,7 @@ impl GraphicsArena {
             screen_cache: ScreenTileCacheManager::from_env_with_size(st_size),
             geom_batch: ParallelGeomBatch::new(),
             transfer_batch: ParallelTransferBatch::new(),
-            states: LazyArray::new(),
+            states: StateRing::new(),
             in_flight_tile_waves: CachePadded(AtomicU64::new(0)),
             tile_drain_waiters: CachePadded(AtomicUsize::new(0)),
             spin_iters,
@@ -458,12 +458,12 @@ impl GraphicsArena {
     }
 
     pub unsafe fn state_mut(&self, slot: usize) -> &mut GraphicsDrawState {
-        &mut *self.states[slot].get()
+        self.states.prepare(slot)
     }
 
     #[inline]
     pub unsafe fn state_ref(&self, slot: usize) -> &GraphicsDrawState {
-        &*self.states[slot].get()
+        self.states.read(slot)
     }
 
     /// Increment in-flight work counter before publishing `count` super-tile `BinBlock`s.
@@ -611,7 +611,7 @@ impl GraphicsArena {
                         self.clear_pool.release_ref_local(worker_id, entry.state_slot);
                         continue;
                     }
-                    let state = unsafe { &*self.states[entry.state_slot as usize].get() };
+                    let state = unsafe { self.state_ref(entry.state_slot as usize) };
                     let tri = unsafe { self.tri_pool.get(entry.tri_idx) };
 
                     if let Some(ref pipe) = state.pipeline {

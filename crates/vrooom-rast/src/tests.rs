@@ -67,8 +67,6 @@ mod tests {
         let slot = pool.alloc().unwrap();
         // SAFETY: the slot is exclusively owned by this test until free.
         let setup = unsafe { pool.get_mut(slot) };
-        assert_eq!([setup.q0, setup.q1, setup.q2], [1.0; 3]);
-        assert_eq!(setup.z_clamp_max, 1.0);
         assert!(setup.build(
             &v0,
             &v1,
@@ -96,6 +94,7 @@ mod tests {
         assert!((r - 1.0 / 3.0).abs() < 1e-3);
         assert!((g - 1.0 / 3.0).abs() < 1e-3);
         assert!((b - 1.0 / 3.0).abs() < 1e-3);
+        assert_eq!([setup.q0, setup.q1, setup.q2], [1.0; 3]);
         pool.free(slot);
     }
 

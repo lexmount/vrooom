@@ -15,10 +15,7 @@
 //! Zero-dynamic-allocation concurrency primitives and adaptive backpressure
 //! scheduler for VROOOM (Vulkan Rust Out-of-Order Machine).
 
-mod lazy_array;
 pub mod tile_sched;
-
-pub use lazy_array::LazyArray;
 
 pub use tile_sched::{
     box_zeroed_array, morton_st_idx, morton_st_xy, morton_tile_idx, morton_tile_xy, super_tile_id,

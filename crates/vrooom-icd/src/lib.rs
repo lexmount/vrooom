@@ -36,6 +36,7 @@ mod graphics;
 mod perfetto;
 mod pipeline_bin;
 pub use vrooom_rop::rop;
+mod state_ring;
 mod stats;
 pub mod sync_file;
 mod wsi;

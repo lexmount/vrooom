@@ -19,7 +19,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use fearless_simd::{Select, Simd, SimdBase, SimdCvtTruncate, SimdFloat, SimdMask};
-use vrooom_sched::{LazyArray, MagazineIndexPool};
+use vrooom_sched::MagazineIndexPool;
 
 use crate::{
     CullMode, EdgeEquation, Fixed24_8, Fixed28_4, FrontFace, PixelRect, Viewport,
@@ -1411,10 +1411,36 @@ impl TriangleSetup {
     }
 }
 
-/// Zero-allocation Sutherland–Hodgman clip-space triangle clipper against the
+/// Use a byte-aligned zeroed allocation so the system allocator can use
+/// calloc. An over-aligned zeroed allocation can instead require an eager
+/// memset of the entire pool, even for a single triangle.
+struct TriangleSlots<const CAP: usize>(Box<[UnsafeCell<core::mem::MaybeUninit<u8>>]>);
 
+impl<const CAP: usize> TriangleSlots<CAP> {
+    fn new() -> Self {
+        let bytes = size_of::<[TriangleSetup; CAP]>() + align_of::<TriangleSetup>() - 1;
+        // SAFETY: all byte patterns are valid for MaybeUninit<u8>.
+        Self(unsafe { Box::new_zeroed_slice(bytes).assume_init() })
+    }
+}
+
+impl<const CAP: usize> core::ops::Index<usize> for TriangleSlots<CAP> {
+    type Output = UnsafeCell<TriangleSetup>;
+
+    #[inline]
+    fn index(&self, i: usize) -> &Self::Output {
+        // SAFETY: alignment slack guarantees CAP slots. TriangleSetup contains
+        // only numbers and an AtomicU32, all valid when zero. The aligned
+        // region is accessed exclusively as these cells for its whole lifetime.
+        let (_, slots, _) = unsafe { self.0.align_to::<Self::Output>() };
+        &slots[i]
+    }
+}
+
+/// Producers must populate all active fields before publishing a slot,
+/// just as for a recycled triangle.
 pub struct TriangleSetupPool<const CAP: usize> {
-    slots: LazyArray<UnsafeCell<TriangleSetup>, CAP>,
+    slots: TriangleSlots<CAP>,
     free: MagazineIndexPool<CAP>,
 }
 
@@ -1424,7 +1450,7 @@ unsafe impl<const CAP: usize> Sync for TriangleSetupPool<CAP> {}
 impl<const CAP: usize> TriangleSetupPool<CAP> {
     pub fn new_boxed() -> Self {
         Self {
-            slots: LazyArray::new(),
+            slots: TriangleSlots::new(),
             free: MagazineIndexPool::new_boxed(),
         }
     }
