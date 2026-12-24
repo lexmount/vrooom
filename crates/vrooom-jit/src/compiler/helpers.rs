@@ -15,14 +15,17 @@
 //! Runtime math, texture, atomic, and ray-query helper symbol declarations and imports.
 
 use super::*;
+use std::collections::BTreeMap;
 
 // ============================================================================
 // Runtime Math Helper Registration
 // ============================================================================
 
 pub(super) struct MathHelperIds {
-    pub(super) unary: HashMap<&'static str, FuncId>,
-    pub(super) binary: HashMap<&'static str, FuncId>,
+    // Keep imported CLIF function references stable across processes.
+    unary: BTreeMap<&'static str, FuncId>,
+    binary: BTreeMap<&'static str, FuncId>,
+    zero_ubo_page: cranelift_module::DataId,
     pub(super) frexp_exp: FuncId,
     pub(super) ldexp: FuncId,
     pub(super) sample_2d: FuncId,
@@ -66,6 +69,7 @@ pub(super) struct MathHelperIds {
 }
 
 pub(super) struct MathHelperRefs {
+    pub(super) zero_ubo_page: cranelift_codegen::ir::GlobalValue,
     pub(super) unary: HashMap<&'static str, FuncRef>,
     pub(super) binary: HashMap<&'static str, FuncRef>,
     pub(super) frexp_exp: FuncRef,
@@ -226,7 +230,7 @@ pub(super) fn declare_math_helpers(module: &mut JITModule) -> Result<MathHelperI
     texel_ptr_sig.params.push(AbiParam::new(types::I32));
     texel_ptr_sig.returns.push(AbiParam::new(ptr_ty));
 
-    let mut unary = HashMap::new();
+    let mut unary = BTreeMap::new();
     for name in [
         "vrooom_sin_f32",
         "vrooom_cos_f32",
@@ -253,7 +257,7 @@ pub(super) fn declare_math_helpers(module: &mut JITModule) -> Result<MathHelperI
             .map_err(|e| CompileError::Cranelift(e.to_string()))?;
         unary.insert(name, id);
     }
-    let mut binary = HashMap::new();
+    let mut binary = BTreeMap::new();
     for name in ["vrooom_pow_f32", "vrooom_atan2_f32"] {
         let id = module
             .declare_function(name, Linkage::Import, &binary_sig)
@@ -499,6 +503,9 @@ pub(super) fn declare_math_helpers(module: &mut JITModule) -> Result<MathHelperI
     };
 
     Ok(MathHelperIds {
+        zero_ubo_page: module
+            .declare_data("vrooom_zero_ubo_page", Linkage::Import, false, false)
+            .map_err(|e| CompileError::Cranelift(e.to_string()))?,
         unary,
         binary,
         frexp_exp,
@@ -601,6 +608,7 @@ pub(super) fn import_math_helpers(
     let sample_2d_sig = func.import_signature(ids.sample_2d_sig.clone());
     let sample_wave_sig = func.import_signature(ids.sample_wave_sig.clone());
     MathHelperRefs {
+        zero_ubo_page: module.declare_data_in_func(ids.zero_ubo_page, func),
         unary,
         binary,
         frexp_exp,

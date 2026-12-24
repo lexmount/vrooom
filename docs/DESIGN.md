@@ -22,6 +22,7 @@
 4. **Shared Multi-Buffered Cranelift JIT Arena (`JitArenaPool`)**:
    - **Shaders & Specialized Samplers**: SPIR-V stages (Compute, Vertex, Geometry, Fragment) and specialized texture sampler helpers are compiled via Cranelift (`cranelift-*` 0.136) into a **shared per-device `JitArenaPool`** using segregated W^X `mmap` slabs (`Executable`, `ReadOnly`, `Writable`) rather than leaking a `JITModule` per shader.
    - **SHA-256 Content-Addressed Caching**: Compiled shaders are deduplicated by FIPS 180-4 SHA-256 over `(stage, SPIR-V words, entry point, specialization constants, binding remap, ISA config)`. `JITModule` metadata is dropped immediately after relocating bytes into an arena slab and issuing an `Arc`-refcounted `JitCodeLease`.
+   - **Persistent shader code on Linux**. Cranelift keys relocatable code by optimized IR, target and ISA settings. New processes still validate SPIR-V, lower each stage, build constant pools and relocate symbols before publishing executable pages. The private `$XDG_CACHE_HOME/vrooom` directory (default `~/.cache/vrooom`) holds up to 1,024 direct-mapped slots of 256 KiB. A busy, invalid or unavailable slot falls back to compilation. The cache trusts the current user and is disabled for privileged execution, hardened builds, IR verification and compiler dumps.
    - **Double-Buffered Quiescent Epoch Reclamation**: Standby slabs rotate cleanly once all referencing leases drop and CP quiescence advances the retirement epoch (plus explicit AArch64 icache flush + `membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED)`).
 5. **Direct-Threaded Command Buffer Replay**:
    - `vkCmd*` recording emits 64-byte-aligned packets in `TokenChunk` slabs paired with pre-resolved handler function pointers (`CmdFnPtr`), executing repeated command buffers via bounded direct-threaded tail dispatch (`run_threaded`) with secondary CB recursion depth bounded (`MAX_EXEC_DEPTH = 8`).
@@ -138,6 +139,8 @@ All hot runtime SIMD kernels across `vrooom-rop`, `vrooom-tex`, `vrooom-rast`, a
 | `VROOOM_SHARED_CACHE_DISCARD_ON_END` | `1`/`true`/`on` to `MADV_DONTNEED` idle texture cache pages on pass/barrier invalidation. |
 | `VROOOM_FAST_F16` | `1` to enable fast FP16 arithmetic lowering in Cranelift shader JIT. |
 | `VROOOM_VERIFY_IR` | `1` to run Cranelift IR verifier on every compiled shader. |
+| `VROOOM_SHADER_CACHE_DISABLE` | `1` to disable persistent shader code caching on Linux. |
+| `VROOOM_SHADER_CACHE_STATS` | `1` to log a hit or miss per stage variant when using the disk cache. |
 | `VROOOM_DUMP_CLIF` / `VROOOM_DUMP_ASM` | `1` to dump Cranelift IR / disassembled machine code for debugging. |
 | `VROOOM_STATS` / `VROOOM_PROFILE` | `1` to print per-stage counters or nanosecond profiler summary on device drop. |
 | `VROOOM_HIST` / `VROOOM_HIST_FILE` | Control texture/framebuffer workload histograms (requires `--features workload-hist`; `VROOOM_HIST=0` disables, `periodic` prints periodically). |
@@ -156,4 +159,4 @@ All hot runtime SIMD kernels across `vrooom-rop`, `vrooom-tex`, `vrooom-rast`, a
 
 - **M0–M3 (Complete)**: Spec-driven Vulkan 1.4 / SPIR-V codegen, fixed pools & scheduler, Wayland (`dma-buf` + `wl_shm`) + XCB/Xlib (`MIT-SHM`) + Headless WSI, full graphics/compute pipelines, 8-MRT + 4× MSAA + `VK_EXT_sample_locations`, Geometry Shaders + Transform Feedback, ASTC/ETC2/YCbCr, `VK_KHR_ray_query` / `VK_KHR_acceleration_structure`, `VK_KHR_pipeline_binary`, Android 18 SP-HAL (`vulkan.vrooom.so`).
 - **M4 (Complete)**: Direct-threaded command buffer dispatch, persistent `ScreenTileQuarterPool` & `SharedCachePool`, shared multi-buffered `JitArenaPool` with SHA-256 shader/sampler caching and epoch reclamation, 9-crate modular architecture (`vrooom-rop`, `vrooom-tex`, submodule splits), full portable **`fearless_simd 1.4`** sweep (**0 SIMD `core::arch` workspace-wide**, AVX-512/AVX2/SSE4.2/SSE2/NEON), `--features hardened` security mode, `--features perfetto` tracing & `traced` IPC (with `VK_EXT_debug_utils` label/name integration), full **`textureCompressionBC` (BC1–BC7)**, **`multiViewport` (16 viewports + `shaderOutputViewportIndex`)**, and **`VK_EXT_memory_budget`** with raised pool/buffer/allocation limits.
-- **Next**: `VK_EXT_robustness2` (`nullDescriptor`), `VK_EXT_extended_dynamic_state3`, persistent shader code cache, ecosystem benchmarks, and full Khronos CTS certification.
+- **Next**: `VK_EXT_robustness2` (`nullDescriptor`), `VK_EXT_extended_dynamic_state3`, ecosystem benchmarks, and full Khronos CTS certification.

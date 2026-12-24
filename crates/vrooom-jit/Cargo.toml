@@ -34,3 +34,6 @@ vrooom-rast = { path = "../vrooom-rast" }
 vrooom-sched = { path = "../vrooom-sched" }
 vrooom-spirv = { path = "../vrooom-spirv" }
 vrooom-tex = { path = "../vrooom-tex" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cranelift-codegen = { version = "0.136", features = ["incremental-cache"] }

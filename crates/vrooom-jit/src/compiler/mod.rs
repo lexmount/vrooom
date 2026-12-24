@@ -49,6 +49,8 @@
 
 mod alu;
 mod atomic_subgroup;
+#[cfg(target_os = "linux")]
+mod disk_cache;
 mod helpers;
 mod image;
 mod lower_core;
@@ -377,6 +379,7 @@ fn create_jit_module(
 
     let mut jit_builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
     jit_builder.memory_provider(provider);
+    jit_builder.symbol("vrooom_zero_ubo_page", ZERO_UBO_PAGE.0.as_ptr());
     for &(name, ptr) in RUNTIME_SYMBOLS {
         jit_builder.symbol(name, ptr);
     }
@@ -1275,8 +1278,23 @@ fn define_optimized_function(
     }
     let emit_isa = build_native_isa("none")?;
     let mut ctrl_plane = Default::default();
-    let alignment = ctx
-        .compile(emit_isa.as_ref(), &mut ctrl_plane)
+    // Keep validation, lowering and constant-pool setup on both paths. Only
+    // cache the relocatable stencil, before resolving this module's symbols.
+    #[cfg(target_os = "linux")]
+    let result = if let Some(mut cache) = disk_cache::global() {
+        ctx.compile_with_cache(emit_isa.as_ref(), &mut cache, &mut ctrl_plane)
+            .map(|(code, hit)| {
+                if cache.stats {
+                    eprintln!("VROOOM shader cache {} {label}", if hit { "hit" } else { "miss" });
+                }
+                code
+            })
+    } else {
+        ctx.compile(emit_isa.as_ref(), &mut ctrl_plane)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let result = ctx.compile(emit_isa.as_ref(), &mut ctrl_plane);
+    let alignment = result
         .map_err(|e| CompileError::Cranelift(format!("compile({label}) failed: {e:?}")))?
         .buffer
         .alignment as u64;
