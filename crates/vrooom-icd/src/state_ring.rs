@@ -30,9 +30,9 @@ impl<T: Default, const N: usize> StateRing<T, N> {
     pub(crate) fn new() -> Self {
         Self {
             initialized_len: Cell::new(0),
-            slots: (0..N)
-                .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
-                .collect(),
+            // SAFETY: UnsafeCell is transparent and MaybeUninit<T> permits
+            // uninitialized bytes. Only `prepare` constructs the inner T.
+            slots: unsafe { Box::new_uninit_slice(N).assume_init() },
         }
     }
 
