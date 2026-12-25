@@ -16,6 +16,7 @@
 //! `AccelerationStructureState`, and ray-tracing `AsCmdJob` execution.
 
 use super::*;
+use crate::state_ring::StateRing;
 
 // ============================================================================
 // Fixed-Size Zero-Alloc Compute Unit Array & Wave Execution Arena
@@ -105,7 +106,7 @@ pub struct ComputeWaveJob {
 /// the fixed Compute Unit (CU) array (`num_workers + 1` CUs: one per worker + CP fallback).
 /// Zero heap allocation during `vkCmdDispatch` execution across all worker threads.
 pub struct ComputeArena {
-    pub(super) states: Box<[UnsafeCell<ComputeDispatchState>; STATE_RING_CAP]>,
+    states: StateRing<ComputeDispatchState, STATE_RING_CAP>,
     pub(super) waves: Box<[UnsafeCell<ComputeWaveJob>; WAVE_RING_CAP]>,
     pub(super) free_wave_slots: BoundedRing<u32, WAVE_RING_CAP>,
     pub(super) cus: Box<[UnsafeCell<ComputeUnit>]>,
@@ -118,14 +119,6 @@ unsafe impl Sync for ComputeArena {}
 impl ComputeArena {
     pub fn new(num_workers: usize) -> Arc<Self> {
         let num_workers = num_workers.max(1);
-        let mut states_v: Vec<UnsafeCell<ComputeDispatchState>> =
-            Vec::with_capacity(STATE_RING_CAP);
-        for _ in 0..STATE_RING_CAP {
-            states_v.push(UnsafeCell::new(ComputeDispatchState::default()));
-        }
-        let states_raw = Box::into_raw(states_v.into_boxed_slice())
-            as *mut [UnsafeCell<ComputeDispatchState>; STATE_RING_CAP];
-
         let mut waves_v: Vec<UnsafeCell<ComputeWaveJob>> = Vec::with_capacity(WAVE_RING_CAP);
         for _ in 0..WAVE_RING_CAP {
             waves_v.push(UnsafeCell::new(ComputeWaveJob::default()));
@@ -144,7 +137,7 @@ impl ComputeArena {
         }
 
         Arc::new(Self {
-            states: unsafe { Box::from_raw(states_raw) },
+            states: StateRing::new(),
             waves: unsafe { Box::from_raw(waves_raw) },
             free_wave_slots,
             cus: cus_v.into_boxed_slice(),
@@ -165,7 +158,7 @@ impl ComputeArena {
 
     /// Borrow state slot mutably for zero-stack-copy in-place population.
     pub unsafe fn state_mut(&self, slot: usize) -> &mut ComputeDispatchState {
-        &mut *self.states[slot].get()
+        self.states.prepare(slot)
     }
 
     /// Acquire a free wave slot, populate it, and return its index.
@@ -193,7 +186,7 @@ impl ComputeArena {
     /// cross-core coherence traffic and full cooperative `OpControlBarrier` phase-stepping.
     pub fn execute_cu_workgroups(&self, cu_id: usize, state_slot: usize) {
         let cu = unsafe { &mut *self.cus[cu_id.min(self.cus.len() - 1)].get() };
-        let state = unsafe { &*self.states[state_slot].get() };
+        let state = unsafe { self.states.read(state_slot) };
         let Some(ref shader) = state.shader else {
             return;
         };
@@ -376,7 +369,7 @@ impl ComputeArena {
         let _ = self.free_wave_slots.try_push(slot);
 
         let cu = unsafe { &mut *self.cus[cu_id.min(self.cus.len() - 1)].get() };
-        let state = unsafe { &*self.states[job.state_slot as usize].get() };
+        let state = unsafe { self.states.read(job.state_slot as usize) };
         let Some(ref shader) = state.shader else {
             return;
         };

@@ -1411,10 +1411,36 @@ impl TriangleSetup {
     }
 }
 
-/// Zero-allocation Sutherland–Hodgman clip-space triangle clipper against the
+/// Use a byte-aligned zeroed allocation so the system allocator can use
+/// calloc. An over-aligned zeroed allocation can instead require an eager
+/// memset of the entire pool, even for a single triangle.
+struct TriangleSlots<const CAP: usize>(Box<[UnsafeCell<core::mem::MaybeUninit<u8>>]>);
 
+impl<const CAP: usize> TriangleSlots<CAP> {
+    fn new() -> Self {
+        let bytes = size_of::<[TriangleSetup; CAP]>() + align_of::<TriangleSetup>() - 1;
+        // SAFETY: all byte patterns are valid for MaybeUninit<u8>.
+        Self(unsafe { Box::new_zeroed_slice(bytes).assume_init() })
+    }
+}
+
+impl<const CAP: usize> core::ops::Index<usize> for TriangleSlots<CAP> {
+    type Output = UnsafeCell<TriangleSetup>;
+
+    #[inline]
+    fn index(&self, i: usize) -> &Self::Output {
+        // SAFETY: alignment slack guarantees CAP slots. TriangleSetup contains
+        // only numbers and an AtomicU32, all valid when zero. The aligned
+        // region is accessed exclusively as these cells for its whole lifetime.
+        let (_, slots, _) = unsafe { self.0.align_to::<Self::Output>() };
+        &slots[i]
+    }
+}
+
+/// Producers must populate all active fields before publishing a slot,
+/// just as for a recycled triangle.
 pub struct TriangleSetupPool<const CAP: usize> {
-    slots: Box<[UnsafeCell<TriangleSetup>; CAP]>,
+    slots: TriangleSlots<CAP>,
     free: MagazineIndexPool<CAP>,
 }
 
@@ -1423,13 +1449,8 @@ unsafe impl<const CAP: usize> Sync for TriangleSetupPool<CAP> {}
 
 impl<const CAP: usize> TriangleSetupPool<CAP> {
     pub fn new_boxed() -> Self {
-        let mut v: Vec<UnsafeCell<TriangleSetup>> = Vec::with_capacity(CAP);
-        for _ in 0..CAP {
-            v.push(UnsafeCell::new(TriangleSetup::default()));
-        }
-        let raw = Box::into_raw(v.into_boxed_slice()) as *mut [UnsafeCell<TriangleSetup>; CAP];
         Self {
-            slots: unsafe { Box::from_raw(raw) },
+            slots: TriangleSlots::new(),
             free: MagazineIndexPool::new_boxed(),
         }
     }
