@@ -21,52 +21,53 @@ use std::mem::MaybeUninit;
 /// Reserve space for every slot, but only construct descriptor tables for
 /// slots the CP actually uses. No allocation is needed on first use or wrap.
 pub(crate) struct StateRing<T, const N: usize> {
-    // Keep flags together. Writing even one flag inside each snapshot
-    // would touch nearly every large page at device creation.
-    initialized: Box<[Cell<bool>]>,
+    // CP-only. Wrapping the write cursor reuses the initialized prefix.
+    initialized_len: Cell<usize>,
     slots: Box<[UnsafeCell<MaybeUninit<T>>]>,
 }
 
 impl<T: Default, const N: usize> StateRing<T, N> {
     pub(crate) fn new() -> Self {
         Self {
-            initialized: (0..N).map(|_| Cell::new(false)).collect(),
+            initialized_len: Cell::new(0),
             slots: (0..N)
                 .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
                 .collect(),
         }
     }
 
+    /// New slots must be prepared in order, starting at zero.
+    ///
     /// # Safety
     /// Only the CP may initialize a slot. It must have exclusive access to
     /// the slot until it publishes the work that references the snapshot.
     #[inline]
     pub(crate) unsafe fn prepare(&self, slot: usize) -> &mut T {
         let storage = &mut *self.slots[slot].get();
-        if !self.initialized[slot].get() {
-            storage.write(T::default());
-            self.initialized[slot].set(true);
+        let len = self.initialized_len.get();
+        if slot < len {
+            return storage.assume_init_mut();
         }
-        storage.assume_init_mut()
+        assert_eq!(slot, len, "state ring cannot skip uninitialized slots");
+        let state = storage.write(T::default());
+        self.initialized_len.set(len + 1);
+        state
     }
 
     /// # Safety
-    /// The caller must have acquired the published work and must finish
-    /// reading before the CP can recycle the slot.
+    /// The caller must have acquired work published after `prepare` for
+    /// this slot and must finish reading before the CP can recycle it.
     #[inline]
     pub(crate) unsafe fn read(&self, slot: usize) -> &T {
-        debug_assert!(self.initialized[slot].get());
         (*self.slots[slot].get()).assume_init_ref()
     }
 }
 
 impl<T, const N: usize> Drop for StateRing<T, N> {
     fn drop(&mut self) {
-        for (flag, slot) in self.initialized.iter().zip(self.slots.iter_mut()) {
-            if flag.get() {
-                // SAFETY: only fully constructed slots have their flags set.
-                unsafe { slot.get_mut().assume_init_drop() };
-            }
+        for slot in &mut self.slots[..self.initialized_len.get()] {
+            // SAFETY: the CP advances the length only after construction.
+            unsafe { slot.get_mut().assume_init_drop() };
         }
     }
 }
@@ -77,20 +78,29 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn initializes_only_prepared_slots_and_drops_their_contents() {
+    fn reuses_and_drops_the_initialized_prefix() {
         let ring = StateRing::<Option<Arc<u32>>, 4>::new();
         let value = Arc::new(42);
         // SAFETY: single CP, no outstanding readers when preparing a slot.
         unsafe {
-            *ring.prepare(3) = Some(value.clone());
-            assert_eq!(ring.read(3).as_deref(), Some(&42));
-            assert!(ring.prepare(0).is_none());
-            assert_eq!(ring.prepare(3).as_deref(), Some(&42));
+            *ring.prepare(0) = Some(value.clone());
+            *ring.prepare(1) = Some(value.clone());
+            assert_eq!(ring.read(0).as_deref(), Some(&42));
+            assert_eq!(ring.prepare(0).as_deref(), Some(&42));
+            assert_eq!(ring.prepare(1).as_deref(), Some(&42));
+            assert!(ring.prepare(2).is_none());
         }
-        assert!(!ring.initialized[1].get());
-        assert!(!ring.initialized[2].get());
-        assert_eq!(Arc::strong_count(&value), 2);
+        assert_eq!(ring.initialized_len.get(), 3);
+        assert_eq!(Arc::strong_count(&value), 3);
         drop(ring);
         assert_eq!(Arc::strong_count(&value), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "state ring cannot skip uninitialized slots")]
+    fn rejects_skipped_slots() {
+        let ring = StateRing::<u32, 2>::new();
+        // SAFETY: only the CP accesses this ring.
+        unsafe { ring.prepare(1) };
     }
 }
